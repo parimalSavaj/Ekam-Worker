@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import psycopg
@@ -40,6 +41,15 @@ def start_database() -> Generator[str]:
         url = container.get_connection_url()
         apply_migrations(url)
         yield url
+
+
+@dataclass(frozen=True)
+class SourceRow:
+    status: str
+    stage: str | None
+    error_message: str | None
+    recovery_attempts: int
+    updated_at: datetime
 
 
 @dataclass(frozen=True)
@@ -76,17 +86,35 @@ class TestDb:
         with self.pool.connection() as conn:
             conn.execute("DELETE FROM users WHERE id = %s", (self.seeded.user_id,))
 
-    def add_source(self, status: str = "stored", name: str = "https://example.com") -> str:
+    def add_source(
+        self,
+        status: str = "stored",
+        name: str = "https://example.com",
+        stage: str | None = None,
+        error_message: str | None = None,
+        recovery_attempts: int = 0,
+    ) -> str:
         source_id = str(uuid.uuid7())
         with self.pool.connection() as conn:
             conn.execute(
                 """
-                INSERT INTO sources (id, knowledge_base_id, type, name, url, status)
-                VALUES (%s, %s, 'web_page', %s, 'https://example.com', %s)
+                INSERT INTO sources
+                  (id, knowledge_base_id, type, name, url, status, stage, error_message, recovery_attempts)
+                VALUES (%s, %s, 'web_page', %s, 'https://example.com', %s, %s, %s, %s)
                 """,
-                (source_id, self.seeded.knowledge_base_id, name, status),
+                (source_id, self.seeded.knowledge_base_id, name, status, stage, error_message, recovery_attempts),
             )
         return source_id
+
+    def source(self, source_id: str) -> SourceRow | None:
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT status, stage, error_message, recovery_attempts, updated_at FROM sources WHERE id = %s",
+                (source_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return SourceRow(status=row[0], stage=row[1], error_message=row[2], recovery_attempts=row[3], updated_at=row[4])
 
     def status(self, source_id: str) -> str | None:
         with self.pool.connection() as conn:

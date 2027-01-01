@@ -9,15 +9,17 @@ The worker is built **one piece at a time**; each piece is tested before the nex
 ```
 Node server ──saves the source, commits──> PostgreSQL
      └──────then sends {sourceId, stage: "extract"}──> AWS SQS ──> ekam-worker consume
-                                                                     └─ reads the source, logs it, deletes the message
+                                                                     └─ stored → processing → ready, deletes the message
 ```
 
 The code uses the same layers as the server: `domain/`, `infrastructure/`, `modules/`, `shared/` and `app.py`
 (like `app.ts`). A message goes `queue_router` → handler → use case → repository, the way a request goes
 route → controller → use case → repository. See `rules/general-rules.md`.
 
-- **`ekam-worker consume`** receives `process-source` messages and logs `Source received` with the source's
-  id, type, name and status. It does not change the source yet. A message it cannot read, or whose source no
+- **`ekam-worker consume`** receives `process-source` messages and moves the source `stored` → `processing`
+  → `ready` (logs `Source processing`, then `Source ready`). There are no real stages yet, so the `extract`
+  message takes a source straight to `ready`. Both changes are guarded: a repeated or late message logs
+  `Message skipped: nothing left to do` and changes nothing. A message it cannot read, or whose source no
   longer exists, is logged and deleted. If the database is down, the message stays and comes back later.
 - **`ekam-worker health`** exits 0 when the database and the queue answer.
 
@@ -26,8 +28,8 @@ route → controller → use case → repository. See `rules/general-rules.md`.
 | Piece | Adds | Status |
 | --- | --- | --- |
 | W1 | Receive the message sent after an upload and log the source | **Done** |
-| W2 | Status changes: `stored` → `processing` → `ready`, guarded so a repeated message does nothing twice | Next |
-| W3 | `source_pages` table and real extract for text files | |
+| W2 | Status changes: `stored` → `processing` → `ready`, guarded so a repeated message does nothing twice | **Done** |
+| W3 | `source_pages` table and real extract for text files | Next |
 | W4 | Extract for PDFs | |
 | W5 | Permanent errors: a broken file becomes `failed` with a clear message | |
 | W6 | Temporary errors: retry with a growing wait, `failed` after several tries | |

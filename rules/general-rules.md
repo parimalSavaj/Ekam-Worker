@@ -28,7 +28,7 @@ src/ekam_worker/
 │   └── sources/
 │       ├── sources_factory.py   # repository → use case → handler
 │       ├── presentation/        # process_source_handler.py (like a controller), process_source_validation.py
-│       └── application/         # receive_source_use_case.py, dtos/
+│       └── application/         # process_source_use_case.py, dtos/
 └── shared/
     ├── config/settings.py       # Settings
     ├── core/errors.py           # InvalidMessageError
@@ -59,11 +59,12 @@ Worker:  SQS message  → queue_router → handler    → use case → repositor
   dicts across module boundaries.
 - Comments say why, not what.
 - Log with `logging.getLogger(__name__)` and context in `extra={...}` (camelCase keys, like the server):
-  `logger.info("Source received", extra={"sourceId": ..., "stage": ...})`. Never log content of sources.
+  `logger.info("Source processing", extra={"sourceId": ..., "stage": ...})`. Never log content of sources.
 
 ## Errors
 
-- Piece W1: a message that cannot be read, or whose source is gone, is logged and deleted. Any other error
-  (the database down) leaves the message, so SQS delivers it again after its visibility timeout.
+- A message that cannot be read, whose source is gone, or whose source no longer waits for its stage, is
+  logged and deleted. Any other error (the database down) leaves the message, so SQS delivers it again after
+  its visibility timeout.
 - Retries with a growing delay and `PermanentStageError` for input that can never work come with pieces W5
   and W6 (see `README.md`, "Build order").

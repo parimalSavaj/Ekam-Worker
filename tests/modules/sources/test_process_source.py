@@ -1,5 +1,6 @@
-"""Piece W1 end to end: the message the server sends after an upload goes through the router, the
-process-source handler and the use case, which logs the source. Real PostgreSQL and ElasticMQ."""
+"""Piece W2 end to end: the message the server sends after an upload goes through the router, the
+process-source handler and the use case, which moves the source stored → processing → ready. A repeated or
+late message changes nothing. Real PostgreSQL and ElasticMQ."""
 
 import json
 import logging
@@ -7,14 +8,15 @@ import time
 
 import pytest
 
+from ekam_worker.domain.enums.source_stage import SourceStage
 from ekam_worker.infrastructure.repositories.sources.sources_repository import SourcesRepository
-from ekam_worker.modules.sources.application.receive_source_use_case import ReceiveSourceUseCase
+from ekam_worker.modules.sources.application.process_source_use_case import ProcessSourceUseCase
 from ekam_worker.modules.sources.presentation.process_source_handler import MESSAGE_TYPE, ProcessSourceHandler
 from ekam_worker.shared.config.settings import Settings
 from ekam_worker.shared.services.queue.queue_router import QueueRouter
 from ekam_worker.shared.services.queue.queue_service import SqsQueueService
 from ekam_worker.shared.services.queue.queue_types import Outcome
-from setup.database import TestDb
+from setup.database import SourceRow, TestDb
 from setup.messages import process_source, receive_one
 from setup.queue import TestQueue
 
@@ -26,11 +28,34 @@ class BrokenSourcesRepository(SourcesRepository):
         raise ConnectionError("database is down")
 
 
+class FailsOnceBeforeReadyRepository(SourcesRepository):
+    """The database goes away after the source was started, once: a crash between the two updates."""
+
+    failed = False
+
+    def mark_ready(self, source_id: str, stage: SourceStage) -> bool:
+        if not self.failed:
+            self.failed = True
+            raise ConnectionError("database is down")
+        return super().mark_ready(source_id, stage)
+
+
 def logged(caplog: pytest.LogCaptureFixture, message: str) -> list[logging.LogRecord]:
     return [record for record in caplog.records if record.getMessage() == message]
 
 
-def test_logs_the_source_and_deletes_the_message(
+def router_with(settings: Settings, queue_service: SqsQueueService, sources: SourcesRepository) -> QueueRouter:
+    handler = ProcessSourceHandler(ProcessSourceUseCase(sources))
+    return QueueRouter(settings, queue_service, {MESSAGE_TYPE: handler})
+
+
+def source_of(db: TestDb, source_id: str) -> SourceRow:
+    row = db.source(source_id)
+    assert row is not None
+    return row
+
+
+def test_a_new_source_ends_ready_and_the_message_is_deleted(
     db: TestDb,
     queue: TestQueue,
     queue_service: SqsQueueService,
@@ -38,29 +63,93 @@ def test_logs_the_source_and_deletes_the_message(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     source_id = db.add_source(name="report.pdf")
+    before = source_of(db, source_id)
     queue.send(process_source(source_id))
 
     with caplog.at_level(logging.INFO, logger="ekam_worker"):
         outcome = router.handle(receive_one(queue_service))
 
     assert outcome is Outcome.HANDLED
-    [record] = logged(caplog, "Source received")
-    assert record.__dict__["sourceId"] == source_id
-    assert record.__dict__["sourceName"] == "report.pdf"
-    assert record.__dict__["sourceType"] == "web_page"
-    assert record.__dict__["status"] == "stored"
+    after = source_of(db, source_id)
+    assert (after.status, after.stage, after.error_message) == ("ready", None, None)
+    assert after.updated_at > before.updated_at
+    [processing] = logged(caplog, "Source processing")
+    assert processing.__dict__["sourceId"] == source_id
+    assert processing.__dict__["stage"] == "extract"
+    assert len(logged(caplog, "Source ready")) == 1
     assert queue.count() == 0
 
 
-def test_does_not_change_the_source(
+def test_a_repeated_message_changes_nothing(
+    db: TestDb,
+    queue: TestQueue,
+    queue_service: SqsQueueService,
+    router: QueueRouter,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    source_id = db.add_source()
+    queue.send(process_source(source_id, message_id="m-1"))
+    router.handle(receive_one(queue_service))
+    ready = source_of(db, source_id)
+
+    queue.send(process_source(source_id, message_id="m-2"))
+    with caplog.at_level(logging.INFO, logger="ekam_worker"):
+        outcome = router.handle(receive_one(queue_service))
+
+    assert outcome is Outcome.HANDLED
+    assert source_of(db, source_id) == ready
+    [skipped] = logged(caplog, "Message skipped: nothing left to do")
+    assert skipped.__dict__["status"] == "ready"
+    assert queue.count() == 0
+
+
+def test_a_message_for_a_later_stage_does_not_touch_a_stored_source(
     db: TestDb, queue: TestQueue, queue_service: SqsQueueService, router: QueueRouter
 ) -> None:
     source_id = db.add_source()
+    before = source_of(db, source_id)
+    queue.send(process_source(source_id, stage="chunk"))
+
+    assert router.handle(receive_one(queue_service)) is Outcome.HANDLED
+    assert source_of(db, source_id) == before
+    assert queue.count() == 0
+
+
+def test_a_late_message_for_another_stage_does_not_touch_a_processing_source(
+    db: TestDb, queue: TestQueue, queue_service: SqsQueueService, router: QueueRouter
+) -> None:
+    source_id = db.add_source(status="processing", stage="chunk")
+    before = source_of(db, source_id)
+    queue.send(process_source(source_id, stage="extract"))
+
+    router.handle(receive_one(queue_service))
+
+    assert source_of(db, source_id) == before
+
+
+def test_a_failed_source_stays_failed(
+    db: TestDb, queue: TestQueue, queue_service: SqsQueueService, router: QueueRouter
+) -> None:
+    source_id = db.add_source(status="failed", stage="extract", error_message="The file could not be read.")
+    before = source_of(db, source_id)
     queue.send(process_source(source_id))
 
     router.handle(receive_one(queue_service))
 
-    assert db.status(source_id) == "stored"
+    assert source_of(db, source_id) == before
+
+
+def test_a_source_left_processing_at_this_stage_ends_ready_and_its_recovery_count_resets(
+    db: TestDb, queue: TestQueue, queue_service: SqsQueueService, router: QueueRouter
+) -> None:
+    # The worker that started it crashed; the message came back.
+    source_id = db.add_source(status="processing", stage="extract", recovery_attempts=2)
+    queue.send(process_source(source_id))
+
+    router.handle(receive_one(queue_service))
+
+    after = source_of(db, source_id)
+    assert (after.status, after.stage, after.recovery_attempts) == ("ready", None, 0)
 
 
 def test_deletes_the_message_of_a_source_that_no_longer_exists(
@@ -96,10 +185,27 @@ def test_keeps_the_message_when_the_database_is_down_so_it_comes_back(
 ) -> None:
     source_id = db.add_source()
     queue.send(process_source(source_id))
-    handler = ProcessSourceHandler(ReceiveSourceUseCase(BrokenSourcesRepository(db.pool)))
-    router = QueueRouter(settings, queue_service, {MESSAGE_TYPE: handler})
+    router = router_with(settings, queue_service, BrokenSourcesRepository(db.pool))
 
     assert router.handle(receive_one(queue_service)) is Outcome.ERROR
+    assert source_of(db, source_id).status == "stored"
     # Hidden for the 2-second visibility timeout, then SQS delivers it again.
     time.sleep(2.5)
     assert json.loads(receive_one(queue_service).body) == process_source(source_id)
+
+
+def test_a_crash_after_the_start_keeps_the_message_and_its_second_delivery_makes_the_source_ready(
+    db: TestDb, queue: TestQueue, settings: Settings, queue_service: SqsQueueService
+) -> None:
+    source_id = db.add_source()
+    queue.send(process_source(source_id))
+    router = router_with(settings, queue_service, FailsOnceBeforeReadyRepository(db.pool))
+
+    assert router.handle(receive_one(queue_service)) is Outcome.ERROR
+    after_crash = source_of(db, source_id)
+    assert (after_crash.status, after_crash.stage) == ("processing", "extract")
+
+    time.sleep(2.5)
+    assert router.handle(receive_one(queue_service)) is Outcome.HANDLED
+    assert source_of(db, source_id).status == "ready"
+    assert queue.count() == 0
