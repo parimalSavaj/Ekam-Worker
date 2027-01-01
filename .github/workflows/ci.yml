@@ -1,0 +1,54 @@
+# Checks every push to main and every pull request: format, lint, types and tests.
+# The tests start their own temporary PostgreSQL and SQS (ElasticMQ) containers with Testcontainers.
+# GitHub's Ubuntu runners have Docker, so nothing else is needed.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch or pull request cancels the run that is still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Lint, types and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # The schema belongs to the server. The tests apply its migrations, so the server repository's
+      # main branch is checked out next to this one. A worker change that needs a new migration
+      # therefore goes green once that migration is on the server's main.
+      - uses: actions/checkout@v4
+        with:
+          repository: parimalSavaj/Ekam-Server
+          path: ekam-server
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Format
+        run: uv run ruff format --check .
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Types
+        run: uv run pyright
+
+      - name: Tests
+        run: uv run pytest
+        env:
+          EKAM_SERVER_MIGRATIONS: ${{ github.workspace }}/ekam-server/migrations

@@ -1,0 +1,25 @@
+# Development image for the Ekam worker. Source code is bind-mounted at runtime (see the root
+# docker-compose.yml), so only dependencies are baked in here. The virtual environment lives in
+# /opt/venv, outside the mount, so it never mixes with a .venv on the host.
+FROM python:3.14-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.14 /uv /usr/local/bin/uv
+
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:$PATH"
+
+WORKDIR /app
+
+# Dependencies first, so changing the code does not reinstall them.
+COPY pyproject.toml uv.lock .python-version ./
+RUN uv sync --locked --no-install-project
+
+COPY . .
+RUN uv sync --locked
+
+# Restarts the command whenever a Python file changes. The service picks the command (consume or relay).
+ENTRYPOINT ["watchfiles", "--filter", "python", "--target-type", "command"]
+CMD ["ekam-worker consume", "src"]
