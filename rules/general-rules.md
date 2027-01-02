@@ -18,17 +18,22 @@ package name for imports and for the `ekam-worker` command. File names use `_` i
 ```
 src/ekam_worker/
 ├── __main__.py                  # like server.ts: the command line (consume, health)
-├── app.py                       # like app.ts: pool, queue, and one handler per message type
+├── app.py                       # like app.ts: pool, queue, and one handler per message type; health
 ├── domain/
 │   ├── entities/source.py       # SourceEntity
 │   └── enums/                   # SourceStatus, SourceStage, SourceType
 ├── infrastructure/
-│   └── repositories/sources/    # ISourcesRepository and its SQL
+│   ├── external_services/
+│   │   ├── storage/             # IStorageService, S3StorageService (streams files in 1 MB pieces)
+│   │   └── extractors/          # ITextFileExtractor, TextFileExtractor, ExtractionStats, UnreadableTextError
+│   └── repositories/
+│       ├── sources/             # ISourcesRepository and its SQL (guarded status changes)
+│       └── source_pages/        # ISourcePagesRepository: pages saved in batches
 ├── modules/
 │   └── sources/
-│       ├── sources_factory.py   # repository → use case → handler
+│       ├── sources_factory.py   # repositories and services → stage → use case → handler
 │       ├── presentation/        # process_source_handler.py (like a controller), process_source_validation.py
-│       └── application/         # process_source_use_case.py, dtos/
+│       └── application/         # process_source_use_case.py, extract_stage.py, dtos/
 └── shared/
     ├── config/settings.py       # Settings
     ├── core/errors.py           # InvalidMessageError
@@ -50,8 +55,9 @@ Worker:  SQS message  → queue_router → handler    → use case → repositor
 - A handler only checks the body, builds a DTO and calls a use case. The work is in the use case. SQL is
   only in repositories. A use case depends on the repository interface, never on SQL.
 - A new message type is a new module with its own handler, registered in `app.handlers()`.
-- Later pieces add `infrastructure/external_services/` (object storage from W3, extractors from W4) and more
-  use cases; they never put work in a handler or SQL in a use case.
+- A stage (`application/*_stage.py`) does the work of one pipeline stage through interfaces (storage,
+  extractors, repositories); the use case runs it and changes the status. Later pieces add extractors (PDF in
+  W4) and stages; they never put work in a handler or SQL in a use case.
 
 ## Style
 

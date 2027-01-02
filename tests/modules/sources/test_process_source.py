@@ -1,6 +1,7 @@
-"""Piece W2 end to end: the message the server sends after an upload goes through the router, the
-process-source handler and the use case, which moves the source stored → processing → ready. A repeated or
-late message changes nothing. Real PostgreSQL and ElasticMQ."""
+"""The status changes end to end (piece W2): the message the server sends after an upload goes through the
+router, the process-source handler and the use case, which moves the source stored → processing → ready.
+A repeated or late message changes nothing. These use web pages, which have no extractor yet; extract is
+tested in test_extract_stage.py. Real PostgreSQL, ElasticMQ and Silo."""
 
 import json
 import logging
@@ -9,10 +10,15 @@ import time
 import pytest
 
 from ekam_worker.domain.enums.source_stage import SourceStage
+from ekam_worker.infrastructure.external_services.extractors.text_file_extractor import TextFileExtractor
+from ekam_worker.infrastructure.external_services.storage.storage_external_service import S3StorageService
+from ekam_worker.infrastructure.repositories.source_pages.source_pages_repository import SourcePagesRepository
 from ekam_worker.infrastructure.repositories.sources.sources_repository import SourcesRepository
+from ekam_worker.modules.sources.application.extract_stage import ExtractStage
 from ekam_worker.modules.sources.application.process_source_use_case import ProcessSourceUseCase
 from ekam_worker.modules.sources.presentation.process_source_handler import MESSAGE_TYPE, ProcessSourceHandler
 from ekam_worker.shared.config.settings import Settings
+from ekam_worker.shared.services.database.pool import Pool
 from ekam_worker.shared.services.queue.queue_router import QueueRouter
 from ekam_worker.shared.services.queue.queue_service import SqsQueueService
 from ekam_worker.shared.services.queue.queue_types import Outcome
@@ -44,8 +50,11 @@ def logged(caplog: pytest.LogCaptureFixture, message: str) -> list[logging.LogRe
     return [record for record in caplog.records if record.getMessage() == message]
 
 
-def router_with(settings: Settings, queue_service: SqsQueueService, sources: SourcesRepository) -> QueueRouter:
-    handler = ProcessSourceHandler(ProcessSourceUseCase(sources))
+def router_with(
+    settings: Settings, queue_service: SqsQueueService, sources: SourcesRepository, pool: Pool
+) -> QueueRouter:
+    extract = ExtractStage(S3StorageService(settings), TextFileExtractor(), SourcePagesRepository(pool))
+    handler = ProcessSourceHandler(ProcessSourceUseCase(sources, extract))
     return QueueRouter(settings, queue_service, {MESSAGE_TYPE: handler})
 
 
@@ -185,7 +194,7 @@ def test_keeps_the_message_when_the_database_is_down_so_it_comes_back(
 ) -> None:
     source_id = db.add_source()
     queue.send(process_source(source_id))
-    router = router_with(settings, queue_service, BrokenSourcesRepository(db.pool))
+    router = router_with(settings, queue_service, BrokenSourcesRepository(db.pool), db.pool)
 
     assert router.handle(receive_one(queue_service)) is Outcome.ERROR
     assert source_of(db, source_id).status == "stored"
@@ -199,7 +208,7 @@ def test_a_crash_after_the_start_keeps_the_message_and_its_second_delivery_makes
 ) -> None:
     source_id = db.add_source()
     queue.send(process_source(source_id))
-    router = router_with(settings, queue_service, FailsOnceBeforeReadyRepository(db.pool))
+    router = router_with(settings, queue_service, FailsOnceBeforeReadyRepository(db.pool), db.pool)
 
     assert router.handle(receive_one(queue_service)) is Outcome.ERROR
     after_crash = source_of(db, source_id)

@@ -93,18 +93,51 @@ class TestDb:
         stage: str | None = None,
         error_message: str | None = None,
         recovery_attempts: int = 0,
+        type: str = "web_page",
+        size_bytes: int = 0,
     ) -> str:
+        """A web page by default. A file (type pdf or text_file) gets the key the server would give it,
+        see storage_key(); the test puts the file there itself."""
         source_id = str(uuid.uuid7())
+        is_file = type != "web_page"
         with self.pool.connection() as conn:
             conn.execute(
                 """
-                INSERT INTO sources
-                  (id, knowledge_base_id, type, name, url, status, stage, error_message, recovery_attempts)
-                VALUES (%s, %s, 'web_page', %s, 'https://example.com', %s, %s, %s, %s)
+                INSERT INTO sources (
+                  id, knowledge_base_id, type, name, url, storage_key, size_bytes, content_type,
+                  status, stage, error_message, recovery_attempts
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
-                (source_id, self.seeded.knowledge_base_id, name, status, stage, error_message, recovery_attempts),
+                (
+                    source_id,
+                    self.seeded.knowledge_base_id,
+                    type,
+                    name,
+                    None if is_file else "https://example.com",
+                    self.storage_key(source_id) if is_file else None,
+                    size_bytes if is_file else None,
+                    ("application/pdf" if type == "pdf" else "text/plain") if is_file else None,
+                    status,
+                    stage,
+                    error_message,
+                    recovery_attempts,
+                ),
             )
         return source_id
+
+    def storage_key(self, source_id: str) -> str:
+        """The permanent key the server uses (SourceStorageKeyMapper.permanent in the server)."""
+        return f"knowledge-bases/{self.seeded.knowledge_base_id}/sources/{source_id}"
+
+    def pages(self, source_id: str) -> list[tuple[int, str, int]]:
+        """(page_number, text, char_count) of the source's pages, in order."""
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT page_number, text, char_count FROM source_pages WHERE source_id = %s ORDER BY page_number",
+                (source_id,),
+            ).fetchall()
+        return [(row[0], row[1], row[2]) for row in rows]
 
     def source(self, source_id: str) -> SourceRow | None:
         with self.pool.connection() as conn:

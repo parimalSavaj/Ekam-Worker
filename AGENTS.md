@@ -19,10 +19,11 @@ All paths are relative to `rules/`.
   stored sources into searchable knowledge in four stages: extract, chunk, embed, store.
 - It is built **one piece at a time** (`README.md`, "Build order"). Build only the current piece, test it,
   and stop; never add parts of later pieces early.
-- Now (piece W2): one process, `ekam-worker consume`, receives `process-source` messages from AWS SQS and
+- Now (piece W3): one process, `ekam-worker consume`, receives `process-source` messages from AWS SQS and
   moves the source `stored` → `processing` → `ready`, guarded so a repeated or late message changes nothing.
-  There are no real stages yet.
-- It has no HTTP API. It talks to PostgreSQL and SQS, and later object storage and model providers.
+  For text files it runs the first real stage, extract: the file's text is saved in `source_pages`. PDFs
+  (W4) and web pages have no extractor yet and go to `ready` without pages.
+- It has no HTTP API. It talks to PostgreSQL, SQS and object storage, and later model providers.
 - The layers match the server (`domain/`, `infrastructure/`, `modules/`, `shared/`, plus `app.py` like
   `app.ts`); see the layout in `rules/general-rules.md`.
 

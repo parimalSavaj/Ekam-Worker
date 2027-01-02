@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     aws_access_key_id: SecretStr | None = None
     aws_secret_access_key: SecretStr | None = None
 
+    # Object storage with the uploaded files: the same S3_* values as the server. An empty endpoint means
+    # Amazon S3; locally it is the Silo container. On AWS leave the keys empty, so the IAM role is used.
+    s3_bucket: str
+    s3_region: str = "us-east-1"
+    s3_endpoint: str | None = None
+    s3_access_key_id: SecretStr | None = None
+    s3_secret_access_key: SecretStr | None = None
+
     # The consumer.
     worker_concurrency: int = Field(default=1, ge=1, le=32)
     # How long a received message stays hidden from other workers while it is handled.

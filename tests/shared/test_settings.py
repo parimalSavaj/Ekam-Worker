@@ -7,7 +7,7 @@ from ekam_worker.shared.config.settings import Settings
 
 
 def make_settings(**values: object) -> Settings:
-    return Settings(_env_file=None, sqs_queue_url="http://queue", **values)  # pyright: ignore[reportCallIssue, reportArgumentType]
+    return Settings(_env_file=None, sqs_queue_url="http://queue", s3_bucket="b", **values)  # pyright: ignore[reportCallIssue, reportArgumentType]
 
 
 def test_builds_the_connection_from_the_same_parts_the_server_uses() -> None:
@@ -32,7 +32,10 @@ def test_refuses_to_start_without_a_database() -> None:
 
 
 def test_hides_secrets_when_printed() -> None:
-    settings = make_settings(database_url="postgresql://u:hunter2@h/d", aws_secret_access_key="opensesame")
+    settings = make_settings(
+        database_url="postgresql://u:hunter2@h/d", aws_secret_access_key="opensesame", s3_secret_access_key="letmein"
+    )
 
     assert "hunter2" not in repr(settings)
     assert "opensesame" not in repr(settings)
+    assert "letmein" not in repr(settings)

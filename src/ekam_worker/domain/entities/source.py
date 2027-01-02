@@ -16,6 +16,8 @@ class SourceEntity:
     status: SourceStatus
     # The stage running now, or the one that failed. None while stored or ready.
     stage: SourceStage | None
+    # Files only (pdf, text_file): where the server stored the file. None for web pages.
+    storage_key: str | None
 
     def waits_for(self, stage: SourceStage) -> bool:
         """Whether this stage still has to run. False for repeated and late messages.

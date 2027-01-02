@@ -16,7 +16,10 @@ class SourcesRepository:
     def find_by_id(self, source_id: str) -> SourceEntity | None:
         with self._pool.connection() as conn:
             row = conn.execute(
-                "SELECT id::text, knowledge_base_id::text, type, name, status, stage FROM sources WHERE id = %s",
+                """
+                SELECT id::text, knowledge_base_id::text, type, name, status, stage, storage_key
+                FROM sources WHERE id = %s
+                """,
                 (source_id,),
             ).fetchone()
         if row is None:
@@ -28,6 +31,7 @@ class SourcesRepository:
             name=row[3],
             status=SourceStatus(row[4]),
             stage=None if row[5] is None else SourceStage(row[5]),
+            storage_key=row[6],
         )
 
     def start_stage(self, source_id: str, stage: SourceStage) -> bool:

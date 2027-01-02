@@ -1,9 +1,9 @@
 # Messaging rules (SQS, the queue router and handlers)
 
 The design and the reasons are in `PHASE-B-PLAN.md` (root repository). The worker is built piece by piece
-(`README.md`, "Build order"); these rules describe piece W2 and grow with each piece.
+(`README.md`, "Build order"); these rules describe piece W3 and grow with each piece.
 
-## The flow (piece W2)
+## The flow (piece W3)
 
 1. The server saves a source, commits, and **then** sends a `process-source` message (stage `extract`) to SQS.
 2. The queue router (`shared/services/queue/queue_router.py`) receives one message, reads its `type` and
@@ -12,9 +12,11 @@ The design and the reasons are in `PHASE-B-PLAN.md` (root repository). The worke
 3. The use case loads the source. If it no longer waits for the message's stage (`SourceEntity.waits_for`:
    `stored` waits for `extract`, `processing` waits for its own stage), it logs
    `Message skipped: nothing left to do` and changes nothing.
-4. Otherwise it sets the source `processing` at the stage (`Source processing`), then `ready` with no stage
-   and `recovery_attempts = 0` (`Source ready`). Both updates are guarded by the state they expect. There is
-   no real stage yet: from W3 on, a stage moves the source to the next stage and sends its message.
+4. Otherwise it sets the source `processing` at the stage (`Source processing`) and runs the extract stage
+   for text files (`rules/stages-rules.md`). Then it sets the source `ready` with no stage and
+   `recovery_attempts = 0` (`Source ready`). Both updates are guarded by the state they expect. Chunk, embed
+   and store do not exist yet (W9+); when they do, a stage moves the source to the next stage and sends its
+   message instead of `ready`.
 
 ## Rules
 
